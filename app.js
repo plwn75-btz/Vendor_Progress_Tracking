@@ -14,6 +14,7 @@ const APP_STATE = {
     project: "ASK",             // 'ASK' | 'Z1F' (Separated & Switchable, starts on ASK)
     mode: "live",               // 'live' (Strict WPR #1 > SCD/PSR/VDRL #2) | 'sample' (PLC WPR Dev Sample)
     rosRef: "SCD",              // 'SCD' (Project Master Schedule) | 'PSR' (Procurement Plan)
+    pkgScheduleMode: "att3",    // 'att3' (WPR Attachment 3 Gantt) | 'scd' (Package SCD from SCD/ folder)
     activeTab: "package",       // 'package' | 'portfolio' | 'doccontrol' | 'lookahead'
     selectedPkgCode: "CIP",     // Starts on CIP (Live WPR-0010 Cut-off 2026-10-27 + MOM-0010)
     scurveView: "package",      // 'package' (Selected Pkg S-Curve) | 'project' (Weighted All Pkgs S-Curve)
@@ -1221,7 +1222,8 @@ function renderPackageSelectorControls(autoSelectFirstOnFilter = false) {
     }
 
     const formatOption = (p) => {
-        return `<option value="${esc(p.package_code)}" ${p.package_code === APP_STATE.selectedPkgCode ? "selected" : ""}>${esc(p.package_name)}</option>`;
+        const scdTag = p.has_package_scd ? " • 📅 SCD" : "";
+        return `<option value="${esc(p.package_code)}" ${p.package_code === APP_STATE.selectedPkgCode ? "selected" : ""}>${esc(p.package_name)}${scdTag}</option>`;
     };
 
     let optionsHtml = "";
@@ -1390,9 +1392,14 @@ function renderSelectedPackageWorkspace() {
     const momBadgeHtml = pkg.has_live_mom && pkg.mom_summary && pkg.mom_summary.available
         ? `<span class="badge badge-info">📋 Live ${esc(pkg.mom_summary.mom_no)} (${pkg.mom_summary.open_count || 0} Open)</span>`
         : "";
+    const pkgScd = pkg.package_scd || {};
+    const pkgScdBadgeHtml = pkgScd.available
+        ? `<span class="badge badge-purple" style="cursor:pointer;" onclick="switchPackageScheduleMode('scd')" title="Click to inspect Package SCD schedule">📅 Package SCD (${esc(pkgScd.document_no)})</span>`
+        : `<span class="badge badge-muted">No SCD for this package</span>`;
     document.getElementById("pkgHeaderBadges").innerHTML = `
         <span class="badge ${priorityClass}">${esc(pkg.data_priority_badge)}</span>
         ${momBadgeHtml}
+        ${pkgScdBadgeHtml}
         ${hl.is_ros_delayed ? `<span class="badge badge-danger">🚨 ROS Delay (+${hl.ros_delay_days}d After ROS)</span>` : `<span class="badge badge-success">🔒 ROS Compliant</span>`}
         <span class="badge ${badgeClassForTone(pkg.health_tone)}">${esc(pkg.health_status)}</span>
     `;
@@ -1432,6 +1439,15 @@ function renderSelectedPackageWorkspace() {
             <div class="kv-label">ROS Float / Delay Status</div>
             <div class="kv-val" style="color:${hl.is_ros_delayed ? "var(--accent-rose)" : "var(--accent-emerald)"};">
                 ${esc(hl.ros_status_label || (pkg.float_days !== null ? `${pkg.float_days} days` : "—"))}
+            </div>
+        </div>
+        <div class="kv-box">
+            <div class="kv-label">📅 Package SCD (SCD/ Folder)</div>
+            <div class="kv-val">
+                ${pkgScd.available
+                    ? `<strong>${esc(pkgScd.document_no)}</strong> (Rev. ${esc(pkgScd.revision || "00")})${pkgScd.planned_finish ? ` • Finish: <strong>${esc(pkgScd.planned_finish)}</strong>` : ""}`
+                    : `<span class="blank-val">No SCD for this package</span>`
+                }
             </div>
         </div>
     `;
@@ -1940,7 +1956,7 @@ function renderAreasOfConcern(pkg) {
     const q = (document.getElementById("concernFilterInput")?.value || "").trim().toUpperCase();
     const filtered = concerns.filter(c => {
         if (!q) return true;
-        return `${c.category} ${c.title} ${c.detail} ${c.source}`.toUpperCase().includes(q);
+        return `${c.category} ${c.title} ${c.highlight || ""} ${c.detail} ${c.source}`.toUpperCase().includes(q);
     });
 
     document.getElementById("concernCountBadge").textContent = `${filtered.length} Concern(s)`;
@@ -1962,10 +1978,14 @@ function renderAreasOfConcern(pkg) {
     container.innerHTML = filtered.map(c => {
         const sevClass = c.severity === "high" ? "sev-high" : "sev-medium";
         const badgeTone = c.severity === "high" ? "badge-danger" : "badge-warning";
+        const hiHtml = c.highlight
+            ? `<div style="font-size:12px;font-weight:600;color:${c.severity === "high" ? "var(--accent-rose, #be123c)" : "var(--accent-amber, #b45309)"};margin:3px 0 4px 0;">📌 ${esc(c.highlight)}</div>`
+            : "";
         return `
             <div class="alert-item ${sevClass}">
                 <div class="alert-main">
                     <div class="alert-title">[${esc(c.category)}] ${esc(c.title)}</div>
+                    ${hiHtml}
                     <div class="alert-detail">${esc(c.detail)}</div>
                 </div>
                 <span class="badge ${badgeTone}">${esc(c.source)}</span>
@@ -1977,18 +1997,104 @@ function renderAreasOfConcern(pkg) {
 /* ==========================================================================
    COMMENT #5: WPR ATTACHMENT 3 (GANTT) & ATTACHMENT 4 (SUPPLIER MATERIAL)
    ========================================================================== */
+function switchPackageScheduleMode(mode) {
+    APP_STATE.pkgScheduleMode = mode === "scd" ? "scd" : "att3";
+    renderAttachments3And4(getSelectedPackage());
+}
+
 function renderAttachments3And4(pkg) {
     if (!pkg) pkg = getSelectedPackage();
     if (!pkg) return;
 
     const att3 = pkg.attachment3_summary || {};
     const att4 = pkg.attachment4_summary || {};
+    const pkgScd = pkg.package_scd || {};
+    const isScdMode = APP_STATE.pkgScheduleMode === "scd";
+
+    const btnAtt3 = document.getElementById("btnScheduleWprAtt3");
+    const btnScd = document.getElementById("btnSchedulePkgScd");
+    if (btnAtt3) btnAtt3.classList.toggle("active", !isScdMode);
+    if (btnScd) btnScd.classList.toggle("active", isScdMode);
+
+    const badgeEl = document.getElementById("att3ScdBadge");
+    const titleEl = document.getElementById("att3ScdTitle");
+    const att3Wrap = document.getElementById("att3ViewWrap");
+    const scdWrap = document.getElementById("pkgScdViewWrap");
+    if (att3Wrap) att3Wrap.style.display = isScdMode ? "none" : "block";
+    if (scdWrap) scdWrap.style.display = isScdMode ? "block" : "none";
+
+    if (isScdMode) {
+        if (badgeEl) badgeEl.textContent = "Package SCD (SCD/)";
+        if (titleEl) titleEl.textContent = `Package Detailed Schedule (SCD) — [${pkg.package_code}]`;
+        document.getElementById("att3Subtitle").textContent = pkgScd.available
+            ? `${pkgScd.document_no} (Rev. ${pkgScd.revision || "00"}) • ${pkgScd.source_file}`
+            : "No SCD for this package";
+        document.getElementById("att3TotalTasksBadge").textContent = pkgScd.available
+            ? `${pkgScd.task_count || 0} SCD Tasks`
+            : "No SCD";
+
+        const bannerEl = document.getElementById("pkgScdBanner");
+        const scdTbody = document.getElementById("pkgScdTableBody");
+        const scdTableWrap = document.getElementById("pkgScdTableWrap");
+        if (!pkgScd.available) {
+            if (bannerEl) {
+                bannerEl.innerHTML = `<div class="alert-item sev-medium">
+                    <div class="alert-main">
+                        <div class="alert-title">📅 Package SCD — [${esc(pkg.package_code)}]</div>
+                        <div class="alert-detail">No SCD for this package</div>
+                    </div>
+                    <span class="badge badge-muted">No SCD for this package</span>
+                </div>`;
+            }
+            if (scdTbody) scdTbody.innerHTML = "";
+            if (scdTableWrap) scdTableWrap.style.display = "none";
+        } else {
+            if (scdTableWrap) scdTableWrap.style.display = "block";
+            if (bannerEl) {
+                bannerEl.innerHTML = `<div class="alert-item sev-lookahead">
+                    <div class="alert-main">
+                        <div class="alert-title">📅 ${esc(pkgScd.title || "Package Fabrication Schedule")} — ${esc(pkgScd.document_no)} (Rev. ${esc(pkgScd.revision || "00")})</div>
+                        <div class="alert-detail">
+                            ${pkgScd.vendor_name ? `<strong>Vendor:</strong> ${esc(pkgScd.vendor_name)} • ` : ""}
+                            ${pkgScd.issue_date ? `<strong>Issue Date:</strong> ${esc(pkgScd.issue_date)} • ` : ""}
+                            ${pkgScd.return_status ? `<strong>Status:</strong> ${esc(pkgScd.return_status)} • ` : ""}
+                            <strong>Schedule Window:</strong> ${fmtBlank(pkgScd.planned_start)} → ${fmtBlank(pkgScd.planned_finish)} •
+                            <strong>File:</strong> ${esc(pkgScd.source_file)}
+                        </div>
+                    </div>
+                    <span class="badge badge-purple">${pkgScd.task_count || 0} Tasks</span>
+                </div>`;
+            }
+            const qScd = (document.getElementById("att3FilterInput")?.value || "").trim().toUpperCase();
+            const scdTasks = (pkgScd.tasks || []).filter(t => {
+                if (!qScd) return true;
+                return `${t.task_id} ${t.task_name} ${t.duration} ${t.start_date} ${t.finish_date}`.toUpperCase().includes(qScd);
+            });
+            if (scdTbody) {
+                scdTbody.innerHTML = scdTasks.length
+                    ? scdTasks.map(t => `
+                        <tr>
+                            <td class="center font-mono">${esc(t.task_id)}</td>
+                            <td>${esc(t.task_name)}</td>
+                            <td class="center"><span class="badge badge-muted">${fmtBlank(t.duration)}</span></td>
+                            <td class="center font-mono">${fmtBlank(t.start_date)}</td>
+                            <td class="center font-mono">${fmtBlank(t.finish_date)}</td>
+                        </tr>`).join("")
+                    : `<tr><td colspan="5" class="center blank-val">No schedule tasks matching filter.</td></tr>`;
+            }
+        }
+    } else {
+        if (badgeEl) badgeEl.textContent = "WPR Attachment 3";
+        if (titleEl) titleEl.textContent = "Overall Fabrication Detail Plan — Gantt Situation Analysis";
+    }
 
     // --- Attachment 3 (Overall Fabrication Detail Plan — Gantt Chart Analysis) ---
-    document.getElementById("att3Subtitle").textContent =
-        `Critical Gate: ${att3.critical_gate || "—"}`;
-    document.getElementById("att3TotalTasksBadge").textContent =
-        `${att3.total_tasks || 61} Gantt Tasks (${att3.total_phases || 5} Phases)`;
+    if (!isScdMode) {
+        document.getElementById("att3Subtitle").textContent =
+            `Critical Gate: ${att3.critical_gate || "—"}`;
+        document.getElementById("att3TotalTasksBadge").textContent =
+            `${att3.total_tasks || 61} Gantt Tasks (${att3.total_phases || 5} Phases)`;
+    }
 
     document.getElementById("att3SituationBanner").innerHTML = `
         <div class="alert-item sev-medium">

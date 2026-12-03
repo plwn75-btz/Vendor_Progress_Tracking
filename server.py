@@ -41,6 +41,7 @@ def _compute_workspace_fingerprint() -> Tuple[Any, ...]:
         os.path.join(WORKSPACE_DIR, "MOM"),
         os.path.join(WORKSPACE_DIR, "VDRL"),
         os.path.join(WORKSPACE_DIR, "KOM"),
+        os.path.join(WORKSPACE_DIR, "SCD"),
         os.path.join(WORKSPACE_DIR, "VDLR"),
         os.path.join(WORKSPACE_DIR, "PSR"),
         os.path.join(WORKSPACE_DIR, "vendor_dashboard"),
@@ -246,6 +247,9 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                 elif doc_type in ("PSR", "PROCUREMENT_PLAN") or ("PROCUREMENT PLAN" in u or "PSR" in u):
                     target_dir = WORKSPACE_DIR
                     doc_type = "PSR"
+                elif doc_type in ("SCD", "PACKAGE_SCD") or ("-SCD-" in u and "PJM-SCD" not in u and u.endswith(".PDF")):
+                    target_dir = os.path.join(WORKSPACE_DIR, "SCD")
+                    doc_type = "PACKAGE_SCD"
                 elif "PJM-SCD" in u or "MASTER" in u or "SCHEDULE" in u:
                     target_dir = WORKSPACE_DIR
                     doc_type = "MASTER_SCHEDULE"
