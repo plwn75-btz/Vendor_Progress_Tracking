@@ -509,4 +509,31 @@ When you drop new weekly files (`WPR/`, `VDRL/`, `KOM/`, `MM-ASK-1A-GEN01-PJM-SC
 - **Strict Window Filtering:** Updated `_in_window_dates()` and VDRL collection so only activities whose **Start Date** or **Finish Date** falls within `[today, window_end]` are included (removing already-passed tasks and overdue VDRLs from prior months).
 - **Removed `Status` Column (`index.html`, `app.js`):** Removed the `Status` column from the 7 & 14 Days Look-Ahead Schedule Register table to avoid misleading labels.
 
+---
+
+## 8. December 02–06, 2026 Release — Package SCD Integration, Element 9 Highlights, Sliding 61-Day Gantt, & `IGF` Cleanup
+
+### 8.1. Package-Level Vendor Schedule (`SCD/` Folder) & Upload Support
+- **Parser (`vendor_dashboard/ingestors.py`):** Added `parse_package_scd_folder()` to ingest package-specific vendor schedule PDFs in `SCD/` for both `ASK` and `Z1F` (extracting document no., revision, issue date, return status, vendor, title, schedule window, and detailed tasks), mapping aliases (`BLT` → `PIP-075`, `CCV` → `PIP-054` for ASK; `BEND` → `PIP-026`, `PIP-026-2` for Z1F).
+- **Package Integration & Toggle (`vendor_dashboard/reconciler.py`, `index.html`, `app.js`):**
+  - Attached `has_package_scd` and `package_scd` to every package; packages without an SCD file return `available: False` and `"No SCD for this package"`.
+  - Integrated a `📅 Package SCD` badge and kv-box in Elements 1 & 2, `• 📅 SCD` indicator in the package dropdown, and a **`WPR Att. 3` | `📅 Package SCD`** segmented toggle to inspect the full task table or `"No SCD for this package"`.
+- **Upload Modal (`index.html`, `server.py`):** Added `SCD/` to `_compute_workspace_fingerprint()`, added category **`7. Package Schedule (SCD/ — .pdf)`** in `#uploadDocType` and Quick Guide (`1–7`), and routed `doc_type == "SCD"` / `*-SCD-*.pdf` (excluding `PJM-SCD`) into `SCD/` with automatic Excel sync.
+- **Zero-PDFs-on-GitHub Sync & Cloud Fallback (`excel_sync.py`, `ingestors.py`, `export_dashboard_data.py`, `.gitignore`):**
+  - Added `SCD/` and `*.pdf` to `.gitignore` so all raw PDFs remain local-only.
+  - Added `Package_SCD` and `Package_SCD_Tasks` sheets (`sync_package_scd_to_excel()` / `read_package_scd_export_file()`) into `Export Data File_ASK.xlsx` (`152.9 KB`, `7` entries) and `Export Data File_Z1F.xlsx` (`119.4 KB`, `3` entries).
+  - Verified with a **Zero-PDF Render Cloud Simulation** and live HTTP server test across all 4 modes (`ASK/SCD`, `ASK/PSR`, `Z1F/SCD`, `Z1F/PSR` — all `200 OK`).
+
+### 8.2. Element 9 (`Area of Concern & Hold Points`) Highlight Messages
+- Added a concise `highlight` (`📌 Hold / Impact`) summary across **100%** of Element 9 concerns (`0` missing across `191` ASK and `119` Z1F concerns), fixed empty MOM `(Action By:  | Target: )` strings, and added Package SCD schedule slip / review hold-point alerts (`section #7` in `_build_areas_of_concern()`).
+
+### 8.3. Construction Monitoring Search, 61-Day Sliding Gantt (`-30d` to `+30d`), & Sticky Column
+- **Search Fix (`app.js`):** Fixed 1-letter reset by updating `#cmActivePanelWrap` in place (`updateConstFilteredPanel()`), matching multi-word queries strictly against `activity_id` + `activity_name` (excluding category badges), and sorting matches chronologically (`start_date` ASC).
+- **61-Day Sliding Gantt (`vendor_dashboard/reconciler.py`, `app.js`, `styles.css`):** Expanded Gantt window from `-7d..+14d` to **`-30d..+30d`** (`101` ASK / `81` Z1F tasks), centered `TODAY` on load, added a **`🎯 Today`** re-center button, and pinned the left activity column with solid `var(--bg-secondary)` background (`z-index: 5/6`) so scrolled bars never bleed through.
+
+### 8.4. Future `IGF` Removal & Sorted Active Package Dropdown
+- **Removed `IGF` (`reconciler.py`, `models.py`, `ingestors.py`):** Verified `IGF` (`eta: 2027-04-15`, `DOL` mapping) differed from `DGS` (`Degasser Drum`, `eta: 2027-03-10`, `SCD` available) and excluded `IGF` from active tracking (`ASK`: `102` total, `30` core) while keeping `DGS` and `IGFIL` intact.
+- **Alphabetical Dropdown (`app.js`):** Sorted `Active Package:` (`quickPackageSelect`) and Tab 1 Equipment dropdowns ascending by `package_name`.
+
+
 

@@ -351,6 +351,15 @@ class DashboardHandler(http.server.SimpleHTTPRequestHandler):
                         }
                     except Exception as e:
                         print(f"[WARN] Failed extracting uploaded MOM {filename}: {e}")
+                elif doc_type == "PACKAGE_SCD" and u.endswith(".PDF"):
+                    from vendor_dashboard.ingestors import parse_package_scd_folder
+                    from vendor_dashboard.extractors.excel_sync import sync_package_scd_to_excel
+                    try:
+                        scd_map = parse_package_scd_folder(os.path.join(WORKSPACE_DIR, "SCD"), project=upload_proj)
+                        scd_cnt = sync_package_scd_to_excel(export_path, scd_map)
+                        extraction_info = {"package_scd_synced": scd_cnt, "project": upload_proj}
+                    except Exception as e:
+                        print(f"[WARN] Failed syncing uploaded Package SCD {filename}: {e}")
 
                 with _CACHE_LOCK:
                     _SNAPSHOT_CACHE.clear()

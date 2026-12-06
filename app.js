@@ -1209,8 +1209,14 @@ function renderPackageSelectorControls(autoSelectFirstOnFilter = false) {
         renderPortfolioTable();
     }
 
-    const coreList = filtered.filter(p => Boolean(p.is_core_package !== undefined ? p.is_core_package : ((p.vdrl_status || {}).available || (p.manufacturer_detail || {}).available)));
-    const psrOnlyList = filtered.filter(p => !coreList.includes(p));
+    const byNameAsc = (a, b) => String(a.package_name || a.package_code || "").localeCompare(
+        String(b.package_name || b.package_code || ""),
+        undefined,
+        { sensitivity: "base" }
+    );
+    const sortedAllPkgs = allPkgs.slice().sort(byNameAsc);
+    const coreList = filtered.filter(p => Boolean(p.is_core_package !== undefined ? p.is_core_package : ((p.vdrl_status || {}).available || (p.manufacturer_detail || {}).available))).sort(byNameAsc);
+    const psrOnlyList = filtered.filter(p => !coreList.includes(p)).sort(byNameAsc);
 
     const countLabel = document.getElementById("pkgDropdownCountLabel");
     if (countLabel) {
@@ -1244,7 +1250,7 @@ function renderPackageSelectorControls(autoSelectFirstOnFilter = false) {
 
     const selectEl = document.getElementById("quickPackageSelect");
     if (selectEl) {
-        selectEl.innerHTML = allPkgs.map(formatOption).join("");
+        selectEl.innerHTML = sortedAllPkgs.map(formatOption).join("");
     }
 }
 
@@ -3539,7 +3545,21 @@ function setConstTab(tabName) {
 
 function setConstSearch(val) {
     APP_STATE.constSearch = String(val || "");
-    renderConstructionMonitoringView();
+    if (!updateConstFilteredPanel()) {
+        renderConstructionMonitoringView();
+    }
+}
+
+function clearConstSearch() {
+    APP_STATE.constSearch = "";
+    const inp = document.getElementById("cmSearchInput");
+    if (inp) {
+        inp.value = "";
+        inp.focus();
+    }
+    if (!updateConstFilteredPanel()) {
+        renderConstructionMonitoringView();
+    }
 }
 
 function toggleConstCritOnly() {
@@ -3565,6 +3585,23 @@ function _parseIsoDayMs(isoStr) {
     return Date.UTC(parts[0], parts[1] - 1, parts[2]);
 }
 
+function centerConstGanttOnToday(smooth = false) {
+    const wrap = document.getElementById("cmGanttScrollWrap");
+    if (!wrap) return;
+    const todayPct = Number(wrap.getAttribute("data-today-pct"));
+    if (isNaN(todayPct)) return;
+    const labelW = 330;
+    const trackScrollW = Math.max(0, wrap.scrollWidth - labelW);
+    const trackClientW = Math.max(0, wrap.clientWidth - labelW);
+    const todayX = (todayPct / 100) * trackScrollW;
+    const targetLeft = Math.max(0, Math.min(wrap.scrollWidth - wrap.clientWidth, todayX - (trackClientW / 2)));
+    if (smooth && typeof wrap.scrollTo === "function") {
+        wrap.scrollTo({ left: targetLeft, behavior: "smooth" });
+    } else {
+        wrap.scrollLeft = targetLeft;
+    }
+}
+
 function renderConstGanttChart(cm, filteredActs) {
     const startMs = _parseIsoDayMs(cm.gantt_window_start);
     const endMs = _parseIsoDayMs(cm.gantt_window_end);
@@ -3578,6 +3615,11 @@ function renderConstGanttChart(cm, filteredActs) {
     const totalDays = Math.round((endMs - startMs) / dayMs) + 1;
     const todayIdx = Math.round((todayMs - startMs) / dayMs);
     const todayPct = ((todayIdx + 0.5) / totalDays) * 100;
+    const dayColPx = 36;
+    const trackMinW = totalDays * dayColPx;
+    const rowMinW = 330 + trackMinW;
+    const daysGridStyle = `grid-template-columns: repeat(${totalDays}, minmax(${dayColPx}px, 1fr));`;
+    const rowGridStyle = `grid-template-columns: 330px minmax(${trackMinW}px, 1fr); min-width: ${rowMinW}px;`;
 
     const dayHeaders = [];
     for (let i = 0; i < totalDays; i++) {
@@ -3613,7 +3655,7 @@ function renderConstGanttChart(cm, filteredActs) {
             : (a.status === "In Progress" ? "bar-active" : (a.status === "Completed / Past" ? "bar-past" : "bar-upcoming"));
 
         return `
-            <div class="cm-gantt-row">
+            <div class="cm-gantt-row" style="${rowGridStyle}">
                 <div class="cm-gantt-label">
                     <div class="cm-gantt-id-row">
                         <span class="font-mono cm-act-id">${esc(a.activity_id)}</span>
@@ -3638,14 +3680,16 @@ function renderConstGanttChart(cm, filteredActs) {
         <div class="cm-gantt-legend">
             <span><i class="cm-dot dot-critical"></i> Critical Path</span>
             <span><i class="cm-dot dot-active"></i> In Progress (Active Now)</span>
-            <span><i class="cm-dot dot-upcoming"></i> Upcoming (14d Forecast)</span>
-            <span><i class="cm-dot dot-past"></i> Past / Completed (-7d Window)</span>
-            <span class="cm-today-pill">Vertical Marker = TODAY (${esc(cm.today_date)})</span>
+            <span><i class="cm-dot dot-upcoming"></i> Upcoming (+30d Ahead)</span>
+            <span><i class="cm-dot dot-past"></i> Past / Completed (-30d Window)</span>
+            <button type="button" class="btn-action" style="padding:3px 10px;font-size:11.5px;margin-left:auto;border-color:#f59e0b;color:#f59e0b;" onclick="centerConstGanttOnToday(true)" title="Center Gantt timeline back on TODAY">
+                🎯 Today (${esc(cm.today_date)})
+            </button>
         </div>
-        <div class="cm-gantt-wrap">
-            <div class="cm-gantt-header">
+        <div class="cm-gantt-wrap" id="cmGanttScrollWrap" data-today-pct="${todayPct.toFixed(4)}">
+            <div class="cm-gantt-header" style="${rowGridStyle}">
                 <div class="cm-gantt-label-head">Master Schedule Activity (${filteredActs.length})</div>
-                <div class="cm-gantt-days-grid">${dayHeaders.join("")}</div>
+                <div class="cm-gantt-days-grid" style="${daysGridStyle}">${dayHeaders.join("")}</div>
             </div>
             <div class="cm-gantt-body">
                 ${rowsHtml}
@@ -3654,83 +3698,47 @@ function renderConstGanttChart(cm, filteredActs) {
     `;
 }
 
-function renderConstructionMonitoringView() {
-    const root = document.getElementById("constViewRoot");
-    if (!root) return;
-
-    const snap = APP_STATE.snapshot;
-    if (!snap) {
-        root.innerHTML = `<div class="ex-loading">Loading construction monitoring…</div>`;
-        return;
-    }
-
-    const cm = snap.construction_monitoring || {};
-    const summary = cm.summary || {};
-    const concerns = cm.vendor_impact_concerns || [];
+function _buildConstFilteredContent(cm) {
     const ganttActs = cm.gantt_activities || [];
     const forecast14d = cm.forecast_14d_activities || [];
     const allActs = cm.all_activities || [];
+    const tiActs = cm.ti_activities || [];
 
     const activeTab = APP_STATE.constTab || "gantt";
     const searchQ = (APP_STATE.constSearch || "").trim().toLowerCase();
+    const searchTerms = searchQ ? searchQ.split(/\s+/).filter(Boolean) : [];
     const critOnly = Boolean(APP_STATE.constCritOnly);
 
-    const filterFn = (list) => list.filter(a => {
-        if (critOnly && !a.is_critical_path) return false;
-        if (!searchQ) return true;
-        return (
-            String(a.activity_id || "").toLowerCase().includes(searchQ) ||
-            String(a.activity_name || "").toLowerCase().includes(searchQ) ||
-            String(a.category || "").toLowerCase().includes(searchQ)
-        );
-    });
+    const ascTimeSort = (a, b) => {
+        const s1 = String(a.start_date || "9999-99-99");
+        const s2 = String(b.start_date || "9999-99-99");
+        if (s1 !== s2) return s1.localeCompare(s2);
+        const f1 = String(a.finish_date || "9999-99-99");
+        const f2 = String(b.finish_date || "9999-99-99");
+        if (f1 !== f2) return f1.localeCompare(f2);
+        return String(a.activity_id || "").localeCompare(String(b.activity_id || ""));
+    };
+
+    const filterFn = (list) => {
+        const matched = list.filter(a => {
+            if (critOnly && !a.is_critical_path) return false;
+            if (!searchTerms.length) return true;
+            const hay = `${a.activity_id || ""} ${a.activity_name || ""}`.toLowerCase();
+            return searchTerms.every(t => hay.includes(t));
+        });
+        return searchTerms.length ? matched.slice().sort(ascTimeSort) : matched;
+    };
 
     const filteredGantt = filterFn(ganttActs);
     const filtered14d = filterFn(forecast14d);
     const filteredAll = filterFn(allActs);
-    const filteredTi = filterFn(cm.ti_activities || []);
-
-    const concernRowsHtml = concerns.length
-        ? concerns.map(c => {
-            const sevClass = c.severity === "CRITICAL" ? "badge-danger" : (c.severity === "HIGH" ? "badge-warning" : "badge-info");
-            const impactText = c.erection_impact_days !== null && c.erection_impact_days !== undefined
-                ? (c.erection_impact_days > 0 ? `+${c.erection_impact_days}d past Erection` : `${c.erection_impact_days}d buffer to Erection`)
-                : (c.ros_delay_days > 0 ? `+${c.ros_delay_days}d past ROS` : "Tight Margin");
-            return `
-                <tr class="ex-priority-row" onclick="drillDownPackage('${esc(c.package_code)}')">
-                    <td>
-                        <div class="ex-pkg-title">
-                            <strong>${esc(c.package_code)}</strong>
-                            ${c.is_critical_path ? `<span class="badge badge-danger" style="font-size:10px;">CRITICAL PATH</span>` : ""}
-                        </div>
-                        <div class="ex-pkg-sub">${esc(c.package_name)}</div>
-                    </td>
-                    <td class="center"><span class="badge ${sevClass}">${esc(c.severity)}</span></td>
-                    <td class="font-mono" style="font-size:12px;">
-                        <div>ETA: <strong>${fmtBlank(c.eta_date)}</strong></div>
-                        <div style="color:var(--text-muted);">Erect: ${fmtBlank(c.yard_erection_date || c.ros_date)}</div>
-                    </td>
-                    <td class="center">
-                        <span class="badge ${c.erection_impact_days > 0 || c.ros_delay_days > 0 ? "badge-danger" : "badge-warning"}">${esc(impactText)}</span>
-                    </td>
-                    <td style="font-size:12.5px;">
-                        <div style="font-weight:600;color:var(--text-primary);">${esc(c.impact_reason)}</div>
-                        ${c.yard_erection_activity ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">Target Activity: ${esc(c.yard_erection_activity)}</div>` : ""}
-                    </td>
-                    <td style="font-size:12.5px;color:var(--text-secondary);">${esc(c.mitigation)}</td>
-                    <td class="center">
-                        <button type="button" class="btn-action" style="padding:5px 10px;font-size:11.5px;" onclick="event.stopPropagation();drillDownPackage('${esc(c.package_code)}')">Review →</button>
-                    </td>
-                </tr>
-            `;
-        }).join("")
-        : `<tr><td colspan="7" class="ex-empty">No vendor-to-construction delay concerns flagged for ${esc(snap.project)}.</td></tr>`;
+    const filteredTi = filterFn(tiActs);
 
     const renderActivityTable = (rows, emptyMsg) => {
         if (!rows.length) {
             return `<div class="ex-empty">${esc(emptyMsg)}</div>`;
         }
-        const maxDisplay = activeTab === "all" && rows.length > 250 && !searchQ && !critOnly ? 250 : rows.length;
+        const maxDisplay = activeTab === "all" && rows.length > 250 && !searchTerms.length && !critOnly ? 250 : rows.length;
         const sliced = rows.slice(0, maxDisplay);
         return `
             ${maxDisplay < rows.length ? `<div class="cm-trunc-note">Showing first ${maxDisplay} of ${rows.length} construction activities. Use search or Critical Path filter to narrow down.</div>` : ""}
@@ -3771,7 +3779,17 @@ function renderConstructionMonitoringView() {
     };
 
     let activePanelHtml = "";
-    if (activeTab === "gantt") {
+    if (searchTerms.length > 0) {
+        const searchPool = activeTab === "ti" ? filteredTi : filteredAll;
+        const poolLabel = activeTab === "ti" ? "T&amp;I Timeline" : "All Master Schedule Construction Activities";
+        activePanelHtml = `
+            <div class="cm-trunc-note" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <span>🔍 Found <strong>${searchPool.length}</strong> relevant task(s) in ${poolLabel} matching <strong>"${esc(APP_STATE.constSearch.trim())}"</strong> — sorted by ascending Start Date.</span>
+                <button type="button" class="btn-action" style="padding:3px 10px;font-size:11.5px;" onclick="clearConstSearch()">✕ Clear Search</button>
+            </div>
+            ${renderActivityTable(searchPool, `No Master Schedule activities found matching "${APP_STATE.constSearch.trim()}".`)}
+        `;
+    } else if (activeTab === "gantt") {
         activePanelHtml = renderConstGanttChart(cm, filteredGantt);
     } else if (activeTab === "forecast14d") {
         activePanelHtml = renderActivityTable(filtered14d, "No 14-day construction forecast activities match the current filter.");
@@ -3780,6 +3798,81 @@ function renderConstructionMonitoringView() {
     } else {
         activePanelHtml = renderActivityTable(filteredAll, "No Master Schedule construction activities found.");
     }
+
+    return { filteredGantt, filtered14d, filteredAll, filteredTi, activePanelHtml };
+}
+
+function updateConstFilteredPanel() {
+    const wrap = document.getElementById("cmActivePanelWrap");
+    const snap = APP_STATE.snapshot;
+    if (!wrap || !snap) return false;
+    const cm = snap.construction_monitoring || {};
+    const res = _buildConstFilteredContent(cm);
+    wrap.innerHTML = res.activePanelHtml;
+    const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = String(val); };
+    setTxt("cmTabCountGantt", res.filteredGantt.length);
+    setTxt("cmTabCount14d", res.filtered14d.length);
+    setTxt("cmTabCountAll", res.filteredAll.length);
+    setTxt("cmTabCountTi", res.filteredTi.length);
+    const clearBtn = document.getElementById("cmClearSearchBtn");
+    if (clearBtn) clearBtn.style.display = (APP_STATE.constSearch || "").trim() ? "inline-flex" : "none";
+    requestAnimationFrame(() => centerConstGanttOnToday(false));
+    return true;
+}
+
+function renderConstructionMonitoringView() {
+    const root = document.getElementById("constViewRoot");
+    if (!root) return;
+
+    const snap = APP_STATE.snapshot;
+    if (!snap) {
+        root.innerHTML = `<div class="ex-loading">Loading construction monitoring…</div>`;
+        return;
+    }
+
+    const cm = snap.construction_monitoring || {};
+    const summary = cm.summary || {};
+    const concerns = cm.vendor_impact_concerns || [];
+
+    const activeTab = APP_STATE.constTab || "gantt";
+    const critOnly = Boolean(APP_STATE.constCritOnly);
+    const { filteredGantt, filtered14d, filteredAll, filteredTi, activePanelHtml } = _buildConstFilteredContent(cm);
+
+    const concernRowsHtml = concerns.length
+        ? concerns.map(c => {
+            const sevClass = c.severity === "CRITICAL" ? "badge-danger" : (c.severity === "HIGH" ? "badge-warning" : "badge-info");
+            const impactText = c.erection_impact_days !== null && c.erection_impact_days !== undefined
+                ? (c.erection_impact_days > 0 ? `+${c.erection_impact_days}d past Erection` : `${c.erection_impact_days}d buffer to Erection`)
+                : (c.ros_delay_days > 0 ? `+${c.ros_delay_days}d past ROS` : "Tight Margin");
+            return `
+                <tr class="ex-priority-row" onclick="drillDownPackage('${esc(c.package_code)}')">
+                    <td>
+                        <div class="ex-pkg-title">
+                            <strong>${esc(c.package_code)}</strong>
+                            ${c.is_critical_path ? `<span class="badge badge-danger" style="font-size:10px;">CRITICAL PATH</span>` : ""}
+                        </div>
+                        <div class="ex-pkg-sub">${esc(c.package_name)}</div>
+                    </td>
+                    <td class="center"><span class="badge ${sevClass}">${esc(c.severity)}</span></td>
+                    <td class="font-mono" style="font-size:12px;">
+                        <div>ETA: <strong>${fmtBlank(c.eta_date)}</strong></div>
+                        <div style="color:var(--text-muted);">Erect: ${fmtBlank(c.yard_erection_date || c.ros_date)}</div>
+                    </td>
+                    <td class="center">
+                        <span class="badge ${c.erection_impact_days > 0 || c.ros_delay_days > 0 ? "badge-danger" : "badge-warning"}">${esc(impactText)}</span>
+                    </td>
+                    <td style="font-size:12.5px;">
+                        <div style="font-weight:600;color:var(--text-primary);">${esc(c.impact_reason)}</div>
+                        ${c.yard_erection_activity ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">Target Activity: ${esc(c.yard_erection_activity)}</div>` : ""}
+                    </td>
+                    <td style="font-size:12.5px;color:var(--text-secondary);">${esc(c.mitigation)}</td>
+                    <td class="center">
+                        <button type="button" class="btn-action" style="padding:5px 10px;font-size:11.5px;" onclick="event.stopPropagation();drillDownPackage('${esc(c.package_code)}')">Review →</button>
+                    </td>
+                </tr>
+            `;
+        }).join("")
+        : `<tr><td colspan="7" class="ex-empty">No vendor-to-construction delay concerns flagged for ${esc(snap.project)}.</td></tr>`;
 
     root.innerHTML = `
         <!-- 1. CONSTRUCTION MONITORING HERO -->
@@ -3792,7 +3885,7 @@ function renderConstructionMonitoringView() {
                     <span>•</span>
                     <span>📅 Today: <strong>${esc(cm.today_date || "—")}</strong></span>
                     <span>•</span>
-                    <span>📊 Gantt Window (-7d to +14d): <strong>${esc(cm.gantt_window_start || "—")} → ${esc(cm.gantt_window_end || "—")}</strong></span>
+                    <span>📊 Gantt Window (-30d to +30d): <strong>${esc(cm.gantt_window_start || "—")} → ${esc(cm.gantt_window_end || "—")}</strong></span>
                 </div>
             </div>
             <div class="ex-hero-actions">
@@ -3824,7 +3917,7 @@ function renderConstructionMonitoringView() {
                 </div>
             </div>
             <div class="ex-kpi-card tone-blue" onclick="setConstTab('gantt')">
-                <div class="ex-kpi-label">3. GANTT WINDOW (-7D TO +14D)</div>
+                <div class="ex-kpi-label">3. GANTT WINDOW (-30D TO +30D)</div>
                 <div class="ex-kpi-num">${summary.gantt_window_count || 0} <span class="ex-kpi-subnum">Activities</span></div>
                 <div class="ex-kpi-foot">
                     <span class="badge badge-info">${esc(cm.gantt_window_start || "")} .. ${esc(cm.gantt_window_end || "")}</span>
@@ -3877,22 +3970,22 @@ function renderConstructionMonitoringView() {
             <div class="card-header" style="flex-wrap:wrap;gap:12px;">
                 <div>
                     <div class="card-title">2. Master Schedule Construction Timeline &amp; Look-Ahead</div>
-                    <div class="card-subtitle">Switch between the simplified 22-day Gantt (-7d before Today to +14d look-ahead), 14-Day Forecast list, or All Master Schedule construction activities</div>
+                    <div class="card-subtitle">Switch between the 61-day sliding Gantt (-30d past to +30d ahead), 14-Day Forecast list, or All Master Schedule construction activities</div>
                 </div>
                 <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                     <div class="segmented-control">
                         <button type="button" class="seg-btn ${activeTab === "gantt" ? "active" : ""}" onclick="setConstTab('gantt')">
-                            <span>📊 Gantt (-7d to +14d) (${filteredGantt.length})</span>
+                            <span>📊 Gantt (-30d to +30d) (<span id="cmTabCountGantt">${filteredGantt.length}</span>)</span>
                         </button>
                         <button type="button" class="seg-btn ${activeTab === "forecast14d" ? "active" : ""}" onclick="setConstTab('forecast14d')">
-                            <span>🔭 14-Day Forecast (${filtered14d.length})</span>
+                            <span>🔭 14-Day Forecast (<span id="cmTabCount14d">${filtered14d.length}</span>)</span>
                         </button>
                         <button type="button" class="seg-btn ${activeTab === "all" ? "active" : ""}" onclick="setConstTab('all')">
-                            <span>📋 Show All Activities (${filteredAll.length})</span>
+                            <span>📋 Show All Activities (<span id="cmTabCountAll">${filteredAll.length}</span>)</span>
                         </button>
                         ${(cm.ti_activities || []).length || (cm.ti_timeline || []).length ? `
                             <button type="button" class="seg-btn ${activeTab === "ti" ? "active" : ""}" onclick="setConstTab('ti')">
-                                <span>🚢 T&amp;I Timeline (Att. 3) (${filteredTi.length})</span>
+                                <span>🚢 T&amp;I Timeline (Att. 3) (<span id="cmTabCountTi">${filteredTi.length}</span>)</span>
                             </button>
                         ` : ""}
                     </div>
@@ -3900,13 +3993,17 @@ function renderConstructionMonitoringView() {
             </div>
 
             <div class="cm-toolbar">
-                <input type="text" class="select-control cm-search-input" placeholder="Filter by Activity ID or name…" value="${esc(APP_STATE.constSearch || "")}" oninput="setConstSearch(this.value)" />
+                <input type="text" id="cmSearchInput" class="select-control cm-search-input" placeholder="Search activities (e.g. piping fabrication, deck erection, ID…)" value="${esc(APP_STATE.constSearch || "")}" oninput="setConstSearch(this.value)" />
+                <button type="button" id="cmClearSearchBtn" class="btn-action" style="display:${(APP_STATE.constSearch || "").trim() ? "inline-flex" : "none"};" onclick="clearConstSearch()">
+                    ✕ Clear
+                </button>
                 <button type="button" class="btn-action ${critOnly ? "btn-primary" : ""}" onclick="toggleConstCritOnly()">
                     ${critOnly ? "✓ Critical Path Only" : "Filter: Critical Path Only"}
                 </button>
             </div>
 
-            ${activePanelHtml}
+            <div id="cmActivePanelWrap">${activePanelHtml}</div>
         </section>
     `;
+    requestAnimationFrame(() => centerConstGanttOnToday(false));
 }

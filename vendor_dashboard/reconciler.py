@@ -25,6 +25,7 @@ from vendor_dashboard.ingestors import (
     parse_client_doc_log,
     parse_kom_folder,
     parse_master_schedule_pdf,
+    parse_package_scd_folder,
     parse_psr_file,
 )
 from vendor_dashboard.models import (
@@ -385,8 +386,9 @@ def build_project_snapshot(
     wpr_dir = os.path.join(workspace_dir, "WPR")
     mom_dir = os.path.join(workspace_dir, "MOM")
     kom_dir = os.path.join(workspace_dir, "KOM")
+    scd_dir = os.path.join(workspace_dir, "SCD")
 
-    # 1. Ingest all 7 dynamic sources (including Project Master Schedule & MOMs)
+    # 1. Ingest all dynamic sources (including Project Master Schedule, MOMs & Package SCDs)
     kom_map = parse_kom_folder(kom_dir, project=proj)
     vdrl_map = parse_all_vdrl_files(vdrl_dir, project_filter=proj)
     client_log = parse_client_doc_log(workspace_dir, project=proj)
@@ -394,6 +396,7 @@ def build_project_snapshot(
     wpr_map = parse_all_wpr_files(wpr_dir, project_filter=proj)
     mom_map = parse_all_mom_files(mom_dir, project_filter=proj)
     master_schedule = parse_master_schedule_pdf(workspace_dir, project=proj)
+    pkg_scd_map = parse_package_scd_folder(scd_dir, project=proj)
 
     plc_sample_wpr: Optional[Dict[str, Any]] = wpr_map.get("PLC")
     if not plc_sample_wpr:
@@ -421,6 +424,9 @@ def build_project_snapshot(
     for c in psr_map:
         if c not in pkg_codes:
             pkg_codes.append(c)
+
+    # Exclude future-phase IGF package (Degasser Drum DGS is tracked independently)
+    pkg_codes = [c for c in pkg_codes if c != "IGF"]
 
     # Calculate normalized package weights (sum = 100.0%) for Project Overall Weighted S-Curve
     raw_weights: Dict[str, float] = {}
@@ -462,6 +468,7 @@ def build_project_snapshot(
             master_schedule=master_schedule,
             mom_detail=mom_map.get(code),
             ros_ref=eff_ros_ref,
+            package_scd=pkg_scd_map.get(code),
         )
         pkg_payload["is_core_package"] = bool(
             code in vdrl_map or code in kom_map or code in wpr_map or code in catalog
@@ -719,6 +726,8 @@ def build_project_snapshot(
             "vdrl_packages_count": len(vdrl_map),
             "kom_folder": "KOM/",
             "kom_packages_count": kom_available_count,
+            "scd_folder": "SCD/",
+            "package_scd_count": sum(1 for p in packages_list if p.get("has_package_scd")),
             "psr_file": active_psr_file,
             "client_doc_log_file": client_log.get("source_file", ""),
             "client_doc_log_updated": client_log.get("last_updated", ""),
@@ -812,12 +821,12 @@ def build_construction_monitoring(
 
     1) Vendor impact concerns to yard construction (ETA vs Yard Erection / ROS / Critical Path).
     2) 14-day forecast construction activities ([Today, Today + 14d]).
-    3) Simplified Gantt window ([Today - 7d, Today + 14d]) + all Master Schedule construction activities.
+    3) Simplified Gantt window ([Today - 30d, Today + 30d]) + all Master Schedule construction activities.
     """
     today = datetime.date.today()
     today_iso = today.isoformat()
-    gantt_start = today - datetime.timedelta(days=7)
-    gantt_end = today + datetime.timedelta(days=14)
+    gantt_start = today - datetime.timedelta(days=30)
+    gantt_end = today + datetime.timedelta(days=30)
     gantt_start_iso = gantt_start.isoformat()
     gantt_end_iso = gantt_end.isoformat()
 
@@ -1037,6 +1046,7 @@ def _reconcile_single_package(
     master_schedule: Optional[Dict[str, Any]] = None,
     mom_detail: Optional[Dict[str, Any]] = None,
     ros_ref: str = "SCD",
+    package_scd: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Reconcile all 9 required dashboard elements + highlights + Attachments 3 & 4 + MOM for a single package."""
     has_live_wpr = live_wpr is not None
@@ -1287,6 +1297,7 @@ def _reconcile_single_package(
         attachment4_summary=attachment4_summary,
         is_sample=using_sample_wpr,
         mom_detail=mom_detail,
+        package_scd=package_scd,
     )
 
     # Map 4-Tier Health Classification onto health_tier, health_status, and health_tone
@@ -1438,6 +1449,28 @@ def _reconcile_single_package(
         "attachment3_summary": attachment3_summary,
         "attachment4_summary": attachment4_summary,
         "gantt_tasks": attachment3_summary.get("tasks", []),
+        # Package-Level Detailed Schedule (SCD/ folder)
+        "has_package_scd": bool(package_scd and package_scd.get("available")),
+        "package_scd": (
+            dict(package_scd)
+            if (package_scd and package_scd.get("available"))
+            else {
+                "available": False,
+                "note": "No SCD for this package",
+                "document_no": "",
+                "revision": "",
+                "issue_date": "",
+                "return_status": "",
+                "title": "",
+                "vendor_name": "",
+                "source_file": "",
+                "total_pages": 0,
+                "planned_start": "",
+                "planned_finish": "",
+                "task_count": 0,
+                "tasks": [],
+            }
+        ),
     }
 
 
@@ -2759,6 +2792,7 @@ def _build_areas_of_concern(
     attachment4_summary: Dict[str, Any],
     is_sample: bool,
     mom_detail: Optional[Dict[str, Any]] = None,
+    package_scd: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Element 9: Package-Specific Area of Concern synthesizing:
     - Fixed PSR ROS Date Delay (Comment #6: ETA after ROS Date)
@@ -2780,6 +2814,11 @@ def _build_areas_of_concern(
                 f"[{pkg_code}] Delivery ETA ({package_highlights['effective_delivery_date']}) is "
                 f"+{package_highlights['ros_delay_days']} Days AFTER Master Plan / Fixed ROS ({package_highlights['ros_date']})!"
             ),
+            "highlight": (
+                f"Hold / Impact: Delivery ETA {package_highlights['effective_delivery_date']} slips "
+                f"+{package_highlights['ros_delay_days']}d past ROS ({package_highlights['ros_date']}); "
+                f"expedite recovery by {package_highlights.get('mitigation_deadline', 'Immediate')}."
+            ),
             "detail": (
                 f"Issue: {package_highlights.get('smart_issue', '')} | "
                 f"Mitigation (By {package_highlights.get('mitigation_deadline', 'Immediate')}): {package_highlights.get('smart_mitigation', '')}"
@@ -2793,6 +2832,11 @@ def _build_areas_of_concern(
             "title": (
                 f"[{pkg_code}] {package_highlights.get('tier_badge_text', 'High Risk Delay')} — "
                 f"ETA ({package_highlights['effective_delivery_date']}) vs Master Plan ({package_highlights.get('master_eta_date') or package_highlights['ros_date']})"
+            ),
+            "highlight": (
+                f"Hold / Impact: {package_highlights.get('tier_badge_text', 'High Risk')} — "
+                f"Target mitigation by {package_highlights.get('mitigation_deadline', '7d')} "
+                f"({package_highlights.get('mitigation_owner', 'Package Lead')})."
             ),
             "detail": (
                 f"Issue: {package_highlights.get('smart_issue', '')} | "
@@ -2811,19 +2855,39 @@ def _build_areas_of_concern(
                 f"Key Milestone #10 ({package_highlights.get('milestone_eta_date')}) — "
                 f"+{package_highlights.get('milestone_discrepancy_days')} Days Sea Freight / Transit Difference"
             ),
+            "highlight": (
+                f"Hold / Impact: Gantt CIF arrival ({package_highlights.get('gantt_eta_date')}) is "
+                f"+{package_highlights.get('milestone_discrepancy_days')}d later than Milestone #10 departure ({package_highlights.get('milestone_eta_date')})."
+            ),
             "detail": package_highlights.get("milestone_discrepancy_note", ""),
             "source": f"{(live_wpr or {}).get('document_no') or 'WPR'} (Sec. 5 vs Att. 3 Gantt)",
         })
 
     # 1C. MOM Key Concerns & Open Action Items (if MOM available)
     if mom_detail and mom_detail.get("available"):
-        mom_ref = f"{mom_detail.get('document_no', 'MOM')} ({mom_detail.get('cut_off_date', '')})"
+        mom_no = mom_detail.get("mom_no", "MOM")
+        mom_dt = mom_detail.get("cut_off_date", "")
+        mom_ref = f"{mom_detail.get('document_no', 'MOM')} ({mom_dt})"
         for kc in mom_detail.get("key_concerns", []):
+            raw_detail = str(kc.get("detail") or "").strip()
+            raw_title = str(kc.get("title") or "").strip()
+            action_by = str(kc.get("action_by") or "").strip() or "Vendor / PMT"
+            target_dt = str(kc.get("target_date") or "").strip() or "Next Weekly Review"
+            item_no = str(kc.get("item_no") or "").strip()
+            status_lbl = str(kc.get("status") or "OPEN").upper()
+            # Avoid repeating identical title as detail
+            if raw_detail and raw_detail.lower() not in raw_title.lower():
+                short_hi = f"MOM Hold / Action (#{item_no or '—'}, {status_lbl}): {raw_detail[:120]}"
+                detail_txt = f"{raw_detail} • Action By: {action_by} • Target: {target_dt}"
+            else:
+                short_hi = f"MOM Hold / Action (#{item_no or '—'}, {status_lbl}): Follow-up required with {action_by} (Target: {target_dt})."
+                detail_txt = f"Open item from {mom_no} ({mom_dt or 'Latest Meeting'}) • Action By: {action_by} • Target: {target_dt}"
             concerns.append({
                 "severity": kc.get("severity", "high"),
-                "category": f"MOM {mom_detail.get('mom_no', 'Action')} ({kc.get('status', 'OPEN')})",
-                "title": kc.get("title", ""),
-                "detail": f"{kc.get('detail', '')} (Action By: {kc.get('action_by', 'Vendor')} | Target: {kc.get('target_date', '—')})",
+                "category": f"MOM {mom_no} ({status_lbl})",
+                "title": raw_title,
+                "highlight": short_hi,
+                "detail": detail_txt,
                 "source": mom_ref,
             })
 
@@ -2838,6 +2902,7 @@ def _build_areas_of_concern(
                 "severity": "high",
                 "category": "WPR Outstanding Issue",
                 "title": f"[{pkg_code}] {clean_i}",
+                "highlight": f"Hold / Impact: Open WPR Section 4 issue requiring PMT/Vendor resolution ({live_wpr.get('report_no', 'WPR')}).",
                 "detail": f"Flagged under Section 4 (Outstanding Issues) of Weekly Progress Report ({live_wpr.get('report_no', 'WPR')}).",
                 "source": f"{wpr_ref} Sec. 4",
             })
@@ -2849,19 +2914,26 @@ def _build_areas_of_concern(
                 "severity": "medium",
                 "category": "Supplier Material Hold",
                 "title": f"[{pkg_code}] {clean_m}",
+                "highlight": "Hold / Impact: Sub-vendor material / PO release bottleneck (WPR Sec. 3 / Att. 4).",
                 "detail": "Material ordering or sub-vendor release bottleneck reported in WPR Section 3 & Attachment 4.",
                 "source": f"{wpr_ref} Sec. 3 / Att. 4",
             })
 
     # 3. Attachment 3 & 4 Critical Path & Sub-Vendor Material Bottlenecks (Comment #5)
     if vdrl_status.get("fabrication_impact_overdue", 0) > 0 or vdrl_status.get("production_impact_overdue", 0) > 0:
+        prod_ov = vdrl_status.get("production_impact_overdue", 0)
+        fab_ov = vdrl_status.get("fabrication_impact_overdue", 0)
         concerns.append({
             "severity": "high",
             "category": "Att. 3 & 4 Fabrication / Sub-Order Gate",
             "title": (
                 f"[{pkg_code}] Sub-Vendor Material Release Blocked by "
-                f"{vdrl_status.get('production_impact_overdue', 0)} Production-Impact & "
-                f"{vdrl_status.get('fabrication_impact_overdue', 0)} Sub-Order Key VDRL Overdue Doc(s)"
+                f"{prod_ov} Production-Impact & "
+                f"{fab_ov} Sub-Order Key VDRL Overdue Doc(s)"
+            ),
+            "highlight": (
+                f"Hold Point: {prod_ov} Production-Impact & {fab_ov} Sub-Order Key VDRL doc(s) overdue — "
+                f"blocking sub-vendor PO / material release."
             ),
             "detail": attachment4_summary.get("expediting_narrative", ""),
             "source": "Att. 3 & 4 Analysis",
@@ -2879,6 +2951,10 @@ def _build_areas_of_concern(
             "severity": "high" if key_ov > 0 else "medium",
             "category": "VDRL Submission Overdue",
             "title": f"[{pkg_code}] {vdrl_status['overdue']} Vendor Document(s) Overdue ({key_ov} Key Docs)",
+            "highlight": (
+                f"Hold Point: {vdrl_status['overdue']} overdue VDRL submittal(s) ({key_ov} Key Docs) — "
+                f"expedite vendor submission to prevent approval bottleneck."
+            ),
             "detail": "Overdue items: " + (", ".join(overdue_titles) if overdue_titles else "See VDRL table"),
             "source": f"VDRL ({pkg_code})",
         })
@@ -2889,6 +2965,10 @@ def _build_areas_of_concern(
             "severity": "medium",
             "category": "Client / PMT Review Turnaround",
             "title": f"[{pkg_code}] {client_doc_status['overdue_reviews']} Submittal(s) Pending Return Past Plan Finish Date",
+            "highlight": (
+                f"Hold Point: {client_doc_status['overdue_reviews']} D2 submittal(s) overdue for Client/PMT return — "
+                f"expedite review turnaround."
+            ),
             "detail": (
                 f"Total Submittals: {client_doc_status['total_submittals']} | "
                 f"In Review: {client_doc_status['in_review']} | AWC: {client_doc_status['awc']} | APPR: {client_doc_status['appr']}"
@@ -2906,8 +2986,47 @@ def _build_areas_of_concern(
                 f"[{pkg_code}] Milestone #{package_highlights['next_milestone_no']} "
                 f"({package_highlights['next_milestone_name']}) is Overdue by {abs(rem_ms)} Days (Target: {package_highlights['next_milestone_date']})"
             ),
+            "highlight": (
+                f"Hold Point: Milestone #{package_highlights['next_milestone_no']} "
+                f"({package_highlights['next_milestone_name']}) overdue by {abs(rem_ms)}d "
+                f"(Target {package_highlights['next_milestone_date']}) — expedite completion."
+            ),
             "detail": package_highlights.get("current_stage_summary", ""),
             "source": "Element 4 Schedule",
         })
+
+    # 7. Package SCD (SCD/ folder) Status & Finish vs. Governing ROS
+    if package_scd and package_scd.get("available"):
+        scd_doc = package_scd.get("document_no") or package_scd.get("source_file", "Package SCD")
+        scd_rev = package_scd.get("revision") or "00"
+        scd_status = str(package_scd.get("return_status") or "").strip()
+        scd_finish = str(package_scd.get("planned_finish") or "").strip()
+        gov_ros = str(package_highlights.get("governing_ros_date") or "").strip()
+        scd_delay = _date_diff_days(gov_ros, scd_finish) if (gov_ros and scd_finish) else None
+
+        if scd_delay is not None and scd_delay > 0:
+            concerns.append({
+                "severity": "high",
+                "category": "Package SCD Schedule Risk",
+                "title": (
+                    f"[{pkg_code}] Package SCD ({scd_doc} Rev.{scd_rev}) Planned Finish ({scd_finish}) "
+                    f"is +{scd_delay}d AFTER Governing ROS ({gov_ros})"
+                ),
+                "highlight": (
+                    f"Hold / Impact: Vendor SCD finish ({scd_finish}) exceeds ROS ({gov_ros}) by +{scd_delay}d — "
+                    f"compress fabrication sequence."
+                ),
+                "detail": f"Source: {package_scd.get('source_file', '')} | Tasks: {package_scd.get('task_count', 0)} | Return Status: {scd_status or '—'}",
+                "source": scd_doc,
+            })
+        elif any(k in scd_status.upper() for k in ("COMMENT", "APPROVAL", "AWC", "REJECT")):
+            concerns.append({
+                "severity": "medium",
+                "category": "Package SCD Review Status",
+                "title": f"[{pkg_code}] Package SCD ({scd_doc} Rev.{scd_rev}) Status: {scd_status}",
+                "highlight": f"Hold Point: Close '{scd_status}' comments on {scd_doc} (Rev.{scd_rev}) to baseline vendor schedule.",
+                "detail": f"Schedule Window: {package_scd.get('planned_start') or '—'} → {scd_finish or '—'} ({package_scd.get('task_count', 0)} tasks) | File: {package_scd.get('source_file', '')}",
+                "source": scd_doc,
+            })
 
     return concerns

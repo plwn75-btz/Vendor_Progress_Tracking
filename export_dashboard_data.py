@@ -24,6 +24,7 @@ from vendor_dashboard.extractors.excel_sync import (
     sync_lookahead_data_to_excel,
     sync_master_construction_to_excel,
     sync_mom_data_to_excel,
+    sync_package_scd_to_excel,
     sync_vdrl_summary_to_excel,
     sync_wpr_data_to_excel,
 )
@@ -320,6 +321,13 @@ def sync_project_export_data(workspace_dir: str, project: str = "ASK") -> Dict[s
         if mc_cnt:
             stats_summary["master_construction_count"] = mc_cnt
             print(f" [Construction] Synced {mc_cnt} Master Schedule construction & T&I activities.")
+
+        from vendor_dashboard.ingestors import parse_package_scd_folder
+        pkg_scd_map = parse_package_scd_folder(os.path.join(workspace_dir, "SCD"), project=proj)
+        if pkg_scd_map:
+            scd_cnt = sync_package_scd_to_excel(export_path, pkg_scd_map)
+            stats_summary["package_scd_count"] = scd_cnt
+            print(f" [Package SCD] Synced {scd_cnt} package SCD schedule(s).")
     except Exception as e:
         print(f"⚠️ Error syncing Look-Ahead / Construction / VDRL activities for {proj}: {e}")
 

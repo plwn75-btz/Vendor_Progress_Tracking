@@ -42,7 +42,6 @@ ASK_PACKAGE_METADATA: Dict[str, Dict[str, str]] = {
     "CDS": {"name": "Closed Drain Sump Vessel", "discipline": "PV", "rfq": "RFQ-MEC-011", "psr_name": "Closed Drain Sump Vessel", "tag": "V-08001 (WP01 & WP02)"},
     "DGS": {"name": "Degasser Drum", "discipline": "PV", "rfq": "RFQ-MEC-009", "psr_name": "Degasser Drum", "tag": "WP-02"},
     "DOL": {"name": "Deoiler Hydro Cyclone Package", "discipline": "PV", "rfq": "RFQ-MEC-008", "psr_name": "Deoiler Hydro Cyclone Package", "tag": "WP-02"},
-    "IGF": {"name": "Induced Gas Floatation (IGF) Package", "discipline": "PV", "rfq": "RFQ-MEC-008", "psr_name": "Deoiler Hydro Cyclone Package", "tag": "WP-02"},
     "IGFIL": {"name": "Instrument Gas Filter Coalescer", "discipline": "PV", "rfq": "RFQ-MEC-003", "psr_name": "Instrument Gas Filter Coalescer", "tag": "WP-01 / WP-02"},
     "TANK": {"name": "Atmospheric Storage Tanks", "discipline": "PV", "rfq": "RFQ-MEC-013", "psr_name": "Storage Tank", "tag": "WP-01 / WP-02"},
     "SOLR": {"name": "Solar Power System / ACDC / Ex-Charger / NavAid", "discipline": "ELE", "rfq": "RFQ-ELE-018", "psr_name": "Solar Power System", "tag": "WP-01 / WP-02"},

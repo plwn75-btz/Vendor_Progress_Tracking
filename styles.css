@@ -2016,11 +2016,16 @@ body[data-view="detail"] .exec-only {
     border-right: 1px solid var(--border-subtle);
     text-transform: uppercase;
     letter-spacing: 0.04em;
+    position: sticky;
+    left: 0;
+    z-index: 6;
+    background: var(--bg-secondary);
+    box-shadow: 4px 0 10px -4px rgba(0, 0, 0, 0.18);
 }
 
 .cm-gantt-days-grid {
     display: grid;
-    grid-template-columns: repeat(22, minmax(0, 1fr));
+    grid-template-columns: repeat(61, minmax(36px, 1fr));
 }
 
 .cm-gantt-day {
@@ -2056,6 +2061,11 @@ body[data-view="detail"] .exec-only {
     flex-direction: column;
     gap: 3px;
     min-width: 0;
+    position: sticky;
+    left: 0;
+    z-index: 5;
+    background: var(--bg-secondary);
+    box-shadow: 4px 0 10px -4px rgba(0, 0, 0, 0.18);
 }
 
 .cm-gantt-id-row {

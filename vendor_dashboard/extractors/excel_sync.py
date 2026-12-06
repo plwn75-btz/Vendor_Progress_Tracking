@@ -87,6 +87,13 @@ def _get_sheet_headers(sheet_name: str) -> List[str]:
             "Activity_ID", "Activity_Name", "Category", "Start_Date", "Finish_Date",
             "Duration_Days", "Total_Float_Days", "Critical_Path", "Page", "Source"
         ],
+        "Package_SCD": [
+            "Package_Code", "Raw_Code", "Document_No", "Revision", "Issue_Date", "Return_Status",
+            "Title", "Vendor_Name", "Source_File", "Total_Pages", "Planned_Start", "Planned_Finish", "Task_Count"
+        ],
+        "Package_SCD_Tasks": [
+            "Package_Code", "Task_ID", "Task_Name", "Duration", "Start_Date", "Finish_Date"
+        ],
     }
     return headers_map.get(sheet_name, [])
 
@@ -628,6 +635,79 @@ def sync_master_construction_to_excel(
 
     wb.save(excel_path)
     return len(rows)
+
+
+def sync_package_scd_to_excel(excel_path: str, pkg_scd_map: Dict[str, Dict[str, Any]]) -> int:
+    """Synchronize Package SCD metadata & detailed tasks into 'Package_SCD' and 'Package_SCD_Tasks' sheets."""
+    if not pkg_scd_map:
+        return 0
+
+    if os.path.exists(excel_path):
+        wb = openpyxl.load_workbook(excel_path)
+    else:
+        wb = openpyxl.Workbook()
+        if "Sheet" in wb.sheetnames:
+            wb.remove(wb["Sheet"])
+
+    for s_name in ("Package_SCD", "Package_SCD_Tasks"):
+        if s_name in wb.sheetnames:
+            wb.remove(wb[s_name])
+
+    ws_meta = wb.create_sheet(title="Package_SCD")
+    _apply_header_style(ws_meta, _get_sheet_headers("Package_SCD"))
+
+    ws_tasks = wb.create_sheet(title="Package_SCD_Tasks")
+    _apply_header_style(ws_tasks, _get_sheet_headers("Package_SCD_Tasks"))
+
+    synced_count = 0
+    for pkg_code in sorted(pkg_scd_map.keys()):
+        rec = pkg_scd_map[pkg_code]
+        if not rec or not rec.get("available"):
+            continue
+        meta_vals = [
+            pkg_code,
+            rec.get("raw_code", pkg_code),
+            rec.get("document_no", ""),
+            rec.get("revision", "00"),
+            rec.get("issue_date", ""),
+            rec.get("return_status", ""),
+            rec.get("title", ""),
+            rec.get("vendor_name", ""),
+            rec.get("source_file", ""),
+            int(rec.get("total_pages") or 0),
+            rec.get("planned_start", ""),
+            rec.get("planned_finish", ""),
+            int(rec.get("task_count") or len(rec.get("tasks") or [])),
+        ]
+        ws_meta.append(meta_vals)
+        r_m = ws_meta.max_row
+        for c_i in range(1, len(meta_vals) + 1):
+            cell = ws_meta.cell(row=r_m, column=c_i)
+            cell.font = DATA_FONT
+            cell.border = BORDER_THIN
+            cell.alignment = ALIGN_LEFT if c_i in (3, 6, 7, 8, 9) else ALIGN_CENTER
+
+        for t in rec.get("tasks") or []:
+            t_vals = [
+                pkg_code,
+                str(t.get("task_id") or ""),
+                str(t.get("task_name") or ""),
+                str(t.get("duration") or ""),
+                str(t.get("start_date") or ""),
+                str(t.get("finish_date") or ""),
+            ]
+            ws_tasks.append(t_vals)
+            r_t = ws_tasks.max_row
+            for c_i in range(1, len(t_vals) + 1):
+                cell = ws_tasks.cell(row=r_t, column=c_i)
+                cell.font = DATA_FONT
+                cell.border = BORDER_THIN
+                cell.alignment = ALIGN_LEFT if c_i == 3 else ALIGN_CENTER
+
+        synced_count += 1
+
+    wb.save(excel_path)
+    return synced_count
 
 
 

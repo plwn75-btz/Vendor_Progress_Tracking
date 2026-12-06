@@ -451,7 +451,6 @@ def _map_kom_file_to_packages(fname: str, text: str) -> Dict[str, ManufacturerDe
             ("TANK", "Atmospheric Storage Tanks Package (WP01 & WP02)"),
             ("CDS", "Closed Drain Sump Vessel (WP01 & WP02)"),
             ("DGS", "Degasser Drum Vessel (WP02)"),
-            ("IGF", "Induced Gas Floatation (IGF) Vessel Package"),
             ("IGFIL", "Instrument Gas Filter Coalescer Vessel"),
         ]:
             out[code] = ManufacturerDetail(
@@ -3045,18 +3044,6 @@ ASK_MASTER_SCHEDULE_CATALOG: Dict[str, Dict[str, Any]] = {
         "is_critical_path": False,
         "total_float_days": 5,
     },
-    "IGF": {
-        "activity_id": "ASK-PR-1200",
-        "master_name": "Induced Gas Floatation / Degasser Drum",
-        "master_po_date": "2026-07-13",
-        "master_vdr_date": "2026-08-19",
-        "master_key_doc_approval_date": "2026-09-02",
-        "master_eta_date": "2027-03-18",
-        "yard_erection_date": "2027-03-27",
-        "yard_erection_activity": "ASK-CN-1680 WPA-01 Degasser / Flotation Erection",
-        "is_critical_path": False,
-        "total_float_days": 5,
-    },
     "IGFIL": {
         "activity_id": "ASK-PR-1120",
         "master_name": "Instrument Gas Filter Coalescer - LLI",
@@ -3951,4 +3938,308 @@ def match_master_schedule_entry(
         "is_critical_path": False,
         "total_float_days": None,
     }
+
+
+_PKG_SCD_ALIASES: Dict[str, Dict[str, List[str]]] = {
+    "ASK": {
+        "BLT": ["BLT", "PIP-075"],
+        "CCV": ["CCV", "PIP-054"],
+    },
+    "Z1F": {
+        "BEND": ["BEND", "PIP-026", "PIP-026-2"],
+    },
+}
+
+_SCD_DATE_PAT = re.compile(
+    r"\b(?:\d{4}-\d{2}-\d{2}|"
+    r"\d{1,2}[-/][A-Za-z]{3}[-/]\d{2,4}|"
+    r"\d{1,2}[-/]\d{1,2}[-/]\d{2,4})\b"
+)
+_SCD_DUR_PAT = re.compile(r"\b\d+(?:\.\d+)?\s*(?:days?|wks?|weeks?|hrs?|hours?)\b", re.IGNORECASE)
+
+
+def _norm_scd_date(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    for fmt in ("%Y-%m-%d", "%d-%b-%y", "%d-%b-%Y", "%d-%m-%y", "%d-%m-%Y", "%d/%m/%Y", "%d/%m/%y", "%m/%d/%y", "%m/%d/%Y"):
+        try:
+            dt = datetime.datetime.strptime(s, fmt)
+            if dt.year < 2000:
+                dt = dt.replace(year=dt.year + 2000)
+            return dt.strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return fmt_date(s)
+
+
+def read_package_scd_export_file(export_path: str) -> Dict[str, Dict[str, Any]]:
+    """Read extracted Package SCD metadata & tasks from Export Data File_*.xlsx (Render cloud fallback)."""
+    if not export_path or not os.path.isfile(export_path):
+        return {}
+    try:
+        wb = openpyxl.load_workbook(export_path, read_only=True, data_only=True)
+    except Exception:
+        return {}
+
+    out: Dict[str, Dict[str, Any]] = {}
+    try:
+        if "Package_SCD" not in wb.sheetnames:
+            return {}
+        ws_meta = wb["Package_SCD"]
+        for idx, row in enumerate(ws_meta.iter_rows(values_only=True)):
+            if idx == 0 or not row or not row[0]:
+                continue
+            pkg_code = str(row[0]).strip().upper()
+            out[pkg_code] = {
+                "available": True,
+                "note": "",
+                "raw_code": str(row[1] or pkg_code).strip(),
+                "document_no": str(row[2] or "").strip(),
+                "revision": str(row[3] or "00").strip(),
+                "issue_date": fmt_date(row[4]),
+                "return_status": str(row[5] or "").strip(),
+                "title": str(row[6] or "").strip(),
+                "vendor_name": str(row[7] or "").strip(),
+                "source_file": str(row[8] or "").strip(),
+                "total_pages": int(row[9] or 0),
+                "planned_start": fmt_date(row[10]),
+                "planned_finish": fmt_date(row[11]),
+                "task_count": int(row[12] or 0),
+                "tasks": [],
+                "from_export_cache": True,
+            }
+
+        if "Package_SCD_Tasks" in wb.sheetnames:
+            ws_tasks = wb["Package_SCD_Tasks"]
+            for idx, row in enumerate(ws_tasks.iter_rows(values_only=True)):
+                if idx == 0 or not row or not row[0]:
+                    continue
+                pkg_code = str(row[0]).strip().upper()
+                if pkg_code not in out:
+                    continue
+                out[pkg_code]["tasks"].append({
+                    "task_id": str(row[1] or "").strip(),
+                    "task_name": str(row[2] or "").strip(),
+                    "duration": str(row[3] or "").strip(),
+                    "start_date": fmt_date(row[4]),
+                    "finish_date": fmt_date(row[5]),
+                })
+        for rec in out.values():
+            if not rec["task_count"]:
+                rec["task_count"] = len(rec["tasks"])
+    finally:
+        wb.close()
+    return out
+
+
+def parse_package_scd_folder(scd_dir: str, project: str = "ASK") -> Dict[str, Dict[str, Any]]:
+    """Parse package-level vendor schedule PDFs in SCD/ (with Export Data File fallback for Render cloud)."""
+    proj = project.upper() if project.upper() in ("ASK", "Z1F") else "ASK"
+    workspace_dir = os.path.dirname(os.path.abspath(scd_dir))
+    export_path = get_export_data_path(workspace_dir, project=proj)
+
+    pdf_files = (
+        sorted(
+            f for f in os.listdir(scd_dir)
+            if f.lower().endswith(".pdf") and not f.startswith("~$")
+        )
+        if os.path.isdir(scd_dir)
+        else []
+    )
+    export_fp = (
+        (os.stat(export_path).st_mtime_ns, os.stat(export_path).st_size)
+        if os.path.isfile(export_path)
+        else None
+    )
+    fp = tuple(
+        (f, os.stat(os.path.join(scd_dir, f)).st_mtime_ns, os.stat(os.path.join(scd_dir, f)).st_size)
+        for f in pdf_files
+    )
+    cache_key = ("package_scd_v2", scd_dir, proj, fp, export_fp)
+    if cache_key in _INGEST_CACHE:
+        return _INGEST_CACHE[cache_key]
+
+    out: Dict[str, Dict[str, Any]] = read_package_scd_export_file(export_path)
+    if not pdf_files:
+        _INGEST_CACHE[cache_key] = out
+        return out
+
+    try:
+        import pymupdf
+    except ImportError:
+        _INGEST_CACHE[cache_key] = out
+        return out
+
+    for fname in pdf_files:
+        upper_f = fname.upper()
+        if proj == "ASK" and "-ASK-" not in upper_f:
+            continue
+        if proj == "Z1F" and "-ZTK-" not in upper_f and "-Z1F-" not in upper_f:
+            continue
+
+        # Pattern: MM-ASK-1A-GEN01-ACV-INS-SCD-0001.pdf or MM-ZTK-1F-GEN-BEND-PIP-SCD-5101.pdf
+        m_code = re.search(r"MM-(?:ASK|ZTK|Z1F)-[^-]+-[^-]+-([A-Z0-9]+)-[^-]+-SCD", upper_f)
+        raw_code = m_code.group(1) if m_code else os.path.splitext(upper_f)[0]
+
+        fpath = os.path.join(scd_dir, fname)
+        doc = None
+        try:
+            doc = pymupdf.open(fpath)
+            total_pages = len(doc)
+            meta_lines: List[str] = []
+            for p_idx in range(min(3, total_pages)):
+                meta_lines.extend(
+                    l.strip() for l in doc[p_idx].get_text("text").splitlines() if l.strip()
+                )
+            meta_blob = "\n".join(meta_lines)
+
+            doc_no_m = re.search(r"(MM-(?:ASK|ZTK|Z1F)-[A-Z0-9-]+-SCD-\d+)", meta_blob, re.IGNORECASE)
+            doc_no = doc_no_m.group(1).upper() if doc_no_m else os.path.splitext(fname)[0]
+
+            rev_m = re.search(r"\bRev(?:ision)?\.?\s*:?\s*(\d{2}|[A-Z]\d)\b", meta_blob, re.IGNORECASE)
+            revision = rev_m.group(1) if rev_m else "00"
+
+            issue_dt_m = re.search(
+                r"(?:Issue\s*Date|Date\.?)\s*:?\s*(\d{1,2}[-/][A-Za-z]{3}[-/]\d{2,4}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})",
+                meta_blob,
+                re.IGNORECASE,
+            )
+            issue_date = _norm_scd_date(issue_dt_m.group(1)) if issue_dt_m else ""
+
+            ret_m = re.search(
+                r"RETURN\s*STATUS\s*(Approved(?:\s+with\s+Comment)?|Issued\s+for\s+\w+|Rejected|Information)",
+                meta_blob,
+                re.IGNORECASE,
+            )
+            if not ret_m:
+                ret_m = re.search(
+                    r"(Issued\s+for\s+(?:Approval|Information|Construction)|Approved\s+with\s+Comment)",
+                    meta_blob,
+                    re.IGNORECASE,
+                )
+            return_status = ret_m.group(1).strip() if ret_m else ""
+
+            vendor_m = re.search(
+                r"([A-Z0-9][A-Za-z0-9\s.,&-]{3,60}(?:Co\.?,?\s*Ltd\.?|Solutions\s*Ltd\.?|Mfg\.?|Pte\.?\s*Ltd\.?|Inc\.?))",
+                "\n".join(meta_lines[:20]),
+                re.IGNORECASE,
+            )
+            vendor_name = vendor_m.group(1).strip() if vendor_m else ""
+
+            title_candidates = [
+                l for l in meta_lines[:15]
+                if "SCHEDULE" in l.upper() and "DOCUMENT" not in l.upper() and len(l) >= 8
+            ]
+            title = title_candidates[0] if title_candidates else f"{raw_code} Fabrication / Production Schedule"
+
+            tasks: List[Dict[str, Any]] = []
+            seen_tasks = set()
+            for p_idx in range(total_pages):
+                page = doc[p_idx]
+                page_txt = page.get_text("text")
+                if "CLIENT COMMENTS (REVIEWER)" in page_txt.upper() or "CONTRACTOR RESPONSE" in page_txt.upper():
+                    continue
+                try:
+                    tabs = page.find_tables()
+                    tab_list = tabs.tables if tabs else []
+                except Exception:
+                    tab_list = []
+
+                for tab in tab_list:
+                    rows = tab.extract() or []
+                    for r in rows:
+                        cells = [re.sub(r"\s+", " ", (c or "")).strip() for c in r]
+                        non_empty = [c for c in cells if c]
+                        if len(non_empty) < 2:
+                            continue
+                        joined = " ".join(non_empty)
+                        if any(h in joined.upper() for h in ("DOCUMENT TITLE", "RETURN STATUS", "DO NOT DELETE", "PTTEP DOC.NO", "TASK NAME", "PAGE :")):
+                            continue
+                        # Skip header rows
+                        if non_empty[0].upper() in ("ID", "NO.", "标识号") or "工作步骤" in joined:
+                            continue
+
+                        task_id = ""
+                        name_parts: List[str] = []
+                        duration = ""
+                        dates_found: List[str] = []
+
+                        if re.fullmatch(r"\d+(?:\.\d+)?", non_empty[0]):
+                            task_id = non_empty[0]
+                            rest = non_empty[1:]
+                        else:
+                            rest = non_empty
+
+                        for cell in rest:
+                            dm = _SCD_DATE_PAT.findall(cell)
+                            for d_raw in dm:
+                                nd = _norm_scd_date(d_raw)
+                                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", nd) and nd not in dates_found:
+                                    dates_found.append(nd)
+                            dur_m = _SCD_DUR_PAT.search(cell)
+                            if dur_m and not duration:
+                                duration = dur_m.group(0)
+                            # Keep descriptive text that isn't purely dates/numbers/markers
+                            cleaned = _SCD_DATE_PAT.sub("", cell).strip(" -|/")
+                            if cleaned and not re.fullmatch(r"[\d.%Xx]+", cleaned) and not _SCD_DUR_PAT.fullmatch(cleaned):
+                                if len(cleaned) >= 3 and cleaned not in ("计划 Plan", "实际 Actual"):
+                                    name_parts.append(cleaned)
+
+                        if not name_parts:
+                            continue
+                        task_name = name_parts[0][:160]
+                        if not task_id and not dates_found and not duration:
+                            continue
+
+                        start_dt = dates_found[0] if len(dates_found) >= 1 else ""
+                        finish_dt = dates_found[1] if len(dates_found) >= 2 else start_dt
+                        dedup_key = (task_id, task_name.upper(), start_dt, finish_dt)
+                        if dedup_key in seen_tasks:
+                            continue
+                        seen_tasks.add(dedup_key)
+                        tasks.append({
+                            "task_id": task_id or str(len(tasks) + 1),
+                            "task_name": task_name,
+                            "duration": duration,
+                            "start_date": start_dt,
+                            "finish_date": finish_dt,
+                        })
+
+            valid_starts = [t["start_date"] for t in tasks if re.fullmatch(r"202[4-9]-\d{2}-\d{2}", t["start_date"])]
+            valid_finishes = [t["finish_date"] for t in tasks if re.fullmatch(r"202[4-9]-\d{2}-\d{2}", t["finish_date"])]
+
+            record = {
+                "available": True,
+                "note": "",
+                "raw_code": raw_code,
+                "document_no": doc_no,
+                "revision": revision,
+                "issue_date": issue_date,
+                "return_status": return_status,
+                "title": title,
+                "vendor_name": vendor_name,
+                "source_file": fname,
+                "total_pages": total_pages,
+                "planned_start": min(valid_starts) if valid_starts else "",
+                "planned_finish": max(valid_finishes) if valid_finishes else "",
+                "task_count": len(tasks),
+                "tasks": tasks,
+            }
+
+            target_codes = _PKG_SCD_ALIASES.get(proj, {}).get(raw_code, [raw_code])
+            for tc in target_codes:
+                out[tc] = dict(record)
+        except Exception as exc:
+            print(f"[SCD] Failed parsing {fname}: {exc}")
+        finally:
+            if doc is not None:
+                try:
+                    doc.close()
+                except Exception:
+                    pass
+
+    _INGEST_CACHE[cache_key] = out
+    return out
+
 
